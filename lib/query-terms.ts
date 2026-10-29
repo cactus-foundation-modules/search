@@ -22,11 +22,13 @@ export function splitPrefix(q: string): { head: string; prefix: string | null } 
 // them, so one stray or misspelt word does not empty the page. Pointless with a
 // single term - there is nothing left to drop. Returns the to_tsquery argument,
 // stripped to alphanumerics so the parser cannot be fed a syntax error.
-export function looseTerms(q: string): string | null {
+// `otherTerms` counts terms the caller ORs in alongside (sizes, which are
+// matched separately), so "1600 desk" is two terms even though one is not here.
+export function looseTerms(q: string, otherTerms = 0): string | null {
   const tokens = q
     .split(/\s+/)
     .map((t) => t.replace(/[^a-zA-Z0-9]/g, ''))
     .filter((t) => t.length >= 2)
-  if (tokens.length < 2) return null
+  if (tokens.length === 0 || tokens.length + otherTerms < 2) return null
   return tokens.map((t) => `${t}:*`).join(' | ')
 }

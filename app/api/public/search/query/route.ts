@@ -51,7 +51,9 @@ export async function GET(request: NextRequest) {
   // Relaxed hits are near misses, not matches: nothing matched the words as
   // typed. The owner's most useful report is "searches that found nothing", so
   // it counts as nothing here even though the visitor is shown the near misses.
-  const strictTotal = result.relaxed ? 0 : result.total
+  // Products added below a word-perfect match are near misses too, so the
+  // count is of what the words found and never includes them.
+  const { strictTotal } = result
 
   // An empty first page might mean "nothing matches" or "nothing indexed yet" -
   // let the alert sync decide (it only bells on a genuinely empty index).

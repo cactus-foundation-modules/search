@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client'
 import { getInstalledManifests } from '@/lib/modules/live-status'
 import { getSearchSettings } from './settings'
 import { listAvailableSources } from './indexer'
-import { splitPrefix, looseTerms } from './query-terms'
+import { parseQuery, strictTsQuery, looseTsQuery, termTsQueries, type ParsedQuery } from './tsquery'
 import type { SearchHit, SearchSourceKey } from './types'
 import { isSearchSourceKey } from './types'
 
@@ -34,27 +34,16 @@ export type SearchQueryResult = {
   // the owner's "searches that found nothing" report is the point of the log,
   // and near misses would otherwise quietly stop appearing in it.
   relaxed: boolean
+  // How many documents matched every word. Equal to `total` unless products
+  // from a looser match were added below a word-perfect match that found none
+  // (see searchDocuments) - the log counts what the words found, not the help.
+  strictTotal: number
 }
 
 const HEADLINE_OPTIONS: Record<SnippetLength, string> = {
   short: 'MaxWords=12, MinWords=5, StartSel=«, StopSel=», ShortWord=2',
   medium: 'MaxWords=28, MinWords=12, StartSel=«, StopSel=», ShortWord=2',
   long: 'MaxWords=48, MinWords=20, StartSel=«, StopSel=», ShortWord=2',
-}
-
-// The one tsquery expression, reused in WHERE, rank and headline. Parameters
-// are duplicated per use site - Prisma re-binds them each time.
-//
-// The prefix term is ANDed onto the rest, never ORed. ORing it made the last
-// word of every query stand alone: searching a full product name matched every
-// document containing "desk", 200-odd of them, and ts_rank_cd then floated the
-// bodies that repeat the word above the product actually named in the query.
-function tsQuery(language: string, q: string): Prisma.Sql {
-  const { head, prefix } = splitPrefix(q)
-  if (!prefix) return Prisma.sql`websearch_to_tsquery(${language}::regconfig, ${q})`
-  // A one-word query has no head; websearch_to_tsquery('') only emits a notice.
-  if (!head) return Prisma.sql`to_tsquery(${language}::regconfig, ${prefix + ':*'})`
-  return Prisma.sql`(websearch_to_tsquery(${language}::regconfig, ${head}) && to_tsquery(${language}::regconfig, ${prefix + ':*'}))`
 }
 
 // When the shop is CLOSED its content vanishes from results at query time
@@ -242,15 +231,34 @@ function titleBoost(q: string): Prisma.Sql {
   `
 }
 
+// The share of a search's terms the title holds, 0 to 1. titleBoost only
+// fires when the whole search sits in the title, which a longer search such as
+// "1600 white bench desk" never does - so without this, an article using the
+// phrase word for word outranked "White Bench Desk" listings that offer the
+// size, because ts_rank_cd scores the article's tight phrase over listings
+// that spread the same words across title and description. Title words are
+// the A-weighted lexemes of the stored vector, so this needs no extra column.
+const TITLE_COVERAGE_WEIGHT = 5
+
+function titleCoverage(language: string, parsed: ParsedQuery): Prisma.Sql {
+  const terms = termTsQueries(language, parsed)
+  if (terms.length === 0) return Prisma.sql`0`
+  const hits = terms.map((t) => Prisma.sql`(CASE WHEN ts_filter(d."search_vector", '{a}') @@ ${t} THEN 1 ELSE 0 END)`)
+  const counted = terms.map((t) => Prisma.sql`(CASE WHEN numnode(${t}) > 0 THEN 1 ELSE 0 END)`)
+  return Prisma.sql`((${Prisma.join(hits, ' + ')})::float8 / GREATEST(1, ${Prisma.join(counted, ' + ')}))`
+}
+
 // The one relevance figure, shared by the paged query and the product-id sweep
 // behind the filter grid, so the two can never disagree about which product
 // comes first. `tq` is a fresh tsquery expression - Prisma re-binds parameters
-// per use site, so each caller passes its own.
-function relevance(tq: Prisma.Sql, weightsJson: string, q: string): Prisma.Sql {
+// per use site, so each caller passes its own. The coverage tier stays below
+// titleBoost's lowest, so a title holding the whole search still comes first.
+function relevance(tq: Prisma.Sql, weightsJson: string, q: string, language: string, parsed: ParsedQuery): Prisma.Sql {
   return Prisma.sql`
     (ts_rank_cd(d."search_vector", ${tq})
       * COALESCE((${weightsJson}::jsonb->>d."source")::numeric, 1)
-      + ${titleBoost(q)})::float8
+      + ${titleBoost(q)}
+      + ${TITLE_COVERAGE_WEIGHT} * ${titleCoverage(language, parsed)})::float8
   `
 }
 
@@ -271,10 +279,10 @@ export function parseSourcesParam(raw: string | null | undefined): SearchSourceK
 
 export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQueryResult> {
   const q = opts.q.trim()
-  if (!q) return { hits: [], total: 0, sources: [], relaxed: false }
+  if (!q) return { hits: [], total: 0, sources: [], relaxed: false, strictTotal: 0 }
 
   const sources = await resolveSearchableSources(opts.sources)
-  if (sources.length === 0) return { hits: [], total: 0, sources: [], relaxed: false }
+  if (sources.length === 0) return { hits: [], total: 0, sources: [], relaxed: false, strictTotal: 0 }
 
   const settings = await getSearchSettings()
   const lang = settings.language
@@ -291,51 +299,87 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
     ? Prisma.sql`d."source_updated_at" DESC NULLS LAST, rank DESC`
     : Prisma.sql`rank DESC, d."source_updated_at" DESC NULLS LAST`
 
-  // makeTq is a factory, not a value: each use site needs its own parameter
-  // bindings.
-  const run = async (makeTq: () => Prisma.Sql) => {
-    const rankSql = relevance(makeTq(), weightsJson, q)
+  const parsed = parseQuery(q)
+  const strictTq = () => strictTsQuery(lang, parsed)
+  const loose = looseTsQuery(lang, parsed)
+  const looseTq = loose ? () => loose : null
+  const matches = (tq: Prisma.Sql) => Prisma.sql`d."search_vector" @@ ${tq}`
+
+  // Every part is a factory so each use site builds its own fragment, as the
+  // single-expression version of this did. `first` floats the rows it is true
+  // for above the rest, whatever the sort.
+  const run = async (pass: {
+    match: () => Prisma.Sql
+    rank: () => Prisma.Sql
+    headlineTq: () => Prisma.Sql
+    first?: () => Prisma.Sql
+  }) => {
     const headlineSql = opts.highlight
-      ? Prisma.sql`ts_headline(${lang}::regconfig, left(d."body", 30000), ${makeTq()}, ${HEADLINE_OPTIONS[snippetLength]})`
+      ? Prisma.sql`ts_headline(${lang}::regconfig, left(d."body", 30000), ${pass.headlineTq()}, ${HEADLINE_OPTIONS[snippetLength]})`
       : Prisma.sql`NULL::text`
+    const firstSql = pass.first ? Prisma.sql`(${pass.first()}) DESC, ` : Prisma.empty
     return Promise.all([
       prisma.$queryRaw<Array<Record<string, unknown>>>`
         SELECT d."source", d."entity_id", d."title", d."url", d."image_url", d."excerpt",
                d."extra", d."source_updated_at",
-               ${rankSql} AS rank,
+               ${pass.rank()} AS rank,
                ${headlineSql} AS snippet
         FROM "srch_documents" d
-        WHERE ${sourcesSql} AND ${tierSql} AND d."search_vector" @@ ${makeTq()}
-        ORDER BY ${orderSql}
+        WHERE ${sourcesSql} AND ${tierSql} AND ${pass.match()}
+        ORDER BY ${firstSql}${orderSql}
         LIMIT ${limit} OFFSET ${offset}
       `,
-      prisma.$queryRaw<Array<{ total: bigint }>>`
-        SELECT COUNT(*) AS total FROM "srch_documents" d
-        WHERE ${sourcesSql} AND ${tierSql} AND d."search_vector" @@ ${makeTq()}
+      prisma.$queryRaw<Array<{ total: bigint; products: bigint }>>`
+        SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE d."source" = 'shop-product') AS products
+        FROM "srch_documents" d
+        WHERE ${sourcesSql} AND ${tierSql} AND ${pass.match()}
       `,
     ])
   }
 
   let rows: Array<Record<string, unknown>>
-  let countRows: Array<{ total: bigint }>
+  let total: number
+  let strictTotal: number
   let relaxed = false
   try {
-    ;[rows, countRows] = await run(() => tsQuery(lang, q))
-    // Every term required found nothing - retry on any term before giving up.
-    if (Number(countRows[0]?.total ?? 0) === 0) {
-      const loose = looseTerms(q)
-      if (loose) {
-        const [looseRows, looseCount] = await run(
-          () => Prisma.sql`to_tsquery(${lang}::regconfig, ${loose})`,
-        )
-        if (Number(looseCount[0]?.total ?? 0) > 0) {
-          ;[rows, countRows, relaxed] = [looseRows, looseCount, true]
-        }
+    let countRows: Array<{ total: bigint; products: bigint }>
+    ;[rows, countRows] = await run({
+      match: () => matches(strictTq()),
+      rank: () => relevance(strictTq(), weightsJson, q, lang, parsed),
+      headlineTq: strictTq,
+    })
+    total = strictTotal = Number(countRows[0]?.total ?? 0)
+    const strictProducts = Number(countRows[0]?.products ?? 0)
+
+    if (strictTotal === 0 && looseTq) {
+      // Every term required found nothing - retry on any term before giving up.
+      const [looseRows, looseCount] = await run({
+        match: () => matches(looseTq()),
+        rank: () => relevance(looseTq(), weightsJson, q, lang, parsed),
+        headlineTq: looseTq,
+      })
+      if (Number(looseCount[0]?.total ?? 0) > 0) {
+        ;[rows, total, relaxed] = [looseRows, Number(looseCount[0]?.total ?? 0), true]
+      }
+    } else if (strictProducts === 0 && looseTq && sources.includes('shop-product')) {
+      // Every word matched something, but no product - typically an article
+      // that happens to use the exact phrase, while the listings that answer
+      // it miss on one stray word. Products from the any-term match go in
+      // below the word-perfect hits rather than not at all; nothing else is
+      // loosened, so a search that was about articles stays about articles.
+      const [mixedRows, mixedCount] = await run({
+        match: () => Prisma.sql`(${matches(strictTq())} OR (d."source" = 'shop-product' AND ${matches(looseTq())}))`,
+        rank: () => Prisma.sql`CASE WHEN ${matches(strictTq())} THEN ${relevance(strictTq(), weightsJson, q, lang, parsed)} ELSE ${relevance(looseTq(), weightsJson, q, lang, parsed)} END`,
+        headlineTq: looseTq,
+        first: () => matches(strictTq()),
+      })
+      if (Number(mixedCount[0]?.products ?? 0) > 0) {
+        ;[rows, total] = [mixedRows, Number(mixedCount[0]?.total ?? 0)]
       }
     }
   } catch {
     // A malformed tsquery must never 500 a public page - no results instead.
-    return { hits: [], total: 0, sources, relaxed: false }
+    return { hits: [], total: 0, sources, relaxed: false, strictTotal: 0 }
   }
 
   const hits: SearchHit[] = rows.map((r) => ({
@@ -354,9 +398,10 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
 
   return {
     hits: await enrichProductHits(hits),
-    total: Number(countRows[0]?.total ?? 0),
+    total,
     sources,
     relaxed,
+    strictTotal,
   }
 }
 
@@ -386,24 +431,24 @@ export async function searchProductIds(opts: {
     ? Prisma.sql`d."tier" IN ('public', 'members')`
     : Prisma.sql`d."tier" = 'public'`
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit) || 1))
+  const parsed = parseQuery(q)
 
   const run = (makeTq: () => Prisma.Sql) => prisma.$queryRaw<Array<{ entity_id: string }>>`
     SELECT d."entity_id"
     FROM "srch_documents" d
     WHERE d."source" = 'shop-product' AND ${tierSql} AND d."search_vector" @@ ${makeTq()}
-    ORDER BY ${relevance(makeTq(), weightsJson, q)} DESC, d."source_updated_at" DESC NULLS LAST
+    ORDER BY ${relevance(makeTq(), weightsJson, q, lang, parsed)} DESC, d."source_updated_at" DESC NULLS LAST
     LIMIT ${limit}
   `
 
   let rows: Array<{ entity_id: string }>
   try {
-    rows = await run(() => tsQuery(lang, q))
-    // Every term required found nothing - retry on any term, exactly as the
-    // paged query does, so the grid holds the same products the list would.
-    if (rows.length === 0) {
-      const loose = looseTerms(q)
-      if (loose) rows = await run(() => Prisma.sql`to_tsquery(${lang}::regconfig, ${loose})`)
-    }
+    rows = await run(() => strictTsQuery(lang, parsed))
+    // Every term required found no product - retry on any term, as the paged
+    // query does, so the grid holds the same products the list would. Here
+    // that covers both of its fallbacks: nothing at all, and articles only.
+    const loose = looseTsQuery(lang, parsed)
+    if (rows.length === 0 && loose) rows = await run(() => loose)
   } catch {
     // A malformed tsquery must never 500 a public page.
     return []

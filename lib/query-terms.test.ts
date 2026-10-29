@@ -47,6 +47,16 @@ describe('looseTerms', () => {
     expect(looseTerms('oslo & desk!')).toBe('oslo:* | desk:*')
   })
 
+  it('counts terms matched elsewhere towards the two it needs', () => {
+    // "1600 desk": the size is ORed in separately, so "desk" alone still relaxes.
+    expect(looseTerms('desk', 1)).toBe('desk:*')
+    expect(looseTerms('desk')).toBeNull()
+  })
+
+  it('returns null when every term is matched elsewhere', () => {
+    expect(looseTerms('', 2)).toBeNull()
+  })
+
   it('returns null for a single term - there is nothing to relax', () => {
     expect(looseTerms('desk')).toBeNull()
     expect(looseTerms('  desk  ')).toBeNull()

@@ -1,6 +1,6 @@
 {
   "name": "search",
-  "version": "0.1.52",
+  "version": "0.1.53",
   "tablePrefix": "srch_",
   "notificationKinds": [
     {"id": "index-empty", "label": "Search index empty", "description": "Search has nothing in its index yet, so searches find nothing.", "dedupePrefix": "search:index-empty"}

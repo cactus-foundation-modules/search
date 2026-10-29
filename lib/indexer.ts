@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { prisma } from '@/lib/db/prisma'
 import { INSTALLED_MODULE_WHERE } from '@/lib/modules/live-status'
 import { getSearchSettings, setLastIndexAt } from './settings'
+import { annotateSizes } from './size-terms'
 import { SEARCH_SOURCE_KEYS, type SearchDocument, type SearchSourceKey } from './types'
 import type { SearchAdapter } from './adapters/types'
 import { pagesAdapter } from './adapters/pages'
@@ -49,6 +50,9 @@ export async function listAvailableSources(): Promise<Array<{ key: SearchSourceK
   return out
 }
 
+// The vector is built from size-annotated text (lib/size-terms.ts) so "1600"
+// finds "160cm"; the stored title, excerpt and body stay exactly as written,
+// because snippets are cut from them.
 async function upsertDocument(doc: SearchDocument, language: string): Promise<void> {
   const body = doc.body.length > MAX_BODY_CHARS ? doc.body.slice(0, MAX_BODY_CHARS) : doc.body
   await prisma.$executeRaw`
@@ -58,9 +62,9 @@ async function upsertDocument(doc: SearchDocument, language: string): Promise<vo
     ) VALUES (
       ${`${doc.source}:${doc.entityId}`}, ${doc.source}, ${doc.entityId}, ${doc.title}, ${doc.excerpt}, ${body}, ${doc.url},
       ${doc.imageUrl}, ${doc.extra ? JSON.stringify(doc.extra) : null}::jsonb, ${doc.tier}, ${doc.sourceUpdatedAt}, NOW(),
-      setweight(to_tsvector(${language}::regconfig, ${doc.title}), 'A')
-        || setweight(to_tsvector(${language}::regconfig, ${doc.excerpt ?? ''}), 'B')
-        || setweight(to_tsvector(${language}::regconfig, ${body}), 'C')
+      setweight(to_tsvector(${language}::regconfig, ${annotateSizes(doc.title)}), 'A')
+        || setweight(to_tsvector(${language}::regconfig, ${annotateSizes(doc.excerpt ?? '')}), 'B')
+        || setweight(to_tsvector(${language}::regconfig, ${annotateSizes(body)}), 'C')
     )
     ON CONFLICT ("source", "entity_id") DO UPDATE SET
       "title" = EXCLUDED."title",

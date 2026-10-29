@@ -162,7 +162,7 @@ export async function SiteSearchResultsBlockRsc(props: SiteSearchResultsBlockPro
         highlight: display.highlight && display.showExcerpts,
         snippetLength,
       })
-    : { hits: [], total: 0, sources: [], relaxed: false }
+    : { hits: [], total: 0, sources: [], relaxed: false, strictTotal: 0 }
   const { hits } = result
   // The pager pages the LIST, so its total is the list's - the products live in
   // the grid above it and page themselves. The count line still says how many
