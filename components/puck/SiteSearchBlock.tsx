@@ -42,6 +42,10 @@ export type SiteSearchBlockProps = {
   hotkey?: string
   autoFocus?: string
   resultsPath?: string
+  // Results-page layout only: what this box does when the site header already
+  // carries a search box. 'hide' (also when unset) drops it, so the page does not
+  // show two search fields one above the other; 'show' keeps both.
+  withHeaderSearch?: string
   // Content types
   searchPages?: string
   searchProducts?: string
@@ -289,6 +293,13 @@ export const siteSearchPuckComponent = {
     },
     autoFocus: { type: 'select' as const, label: 'Focus on page load', options: [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] },
     resultsPath: { type: 'text' as const, label: 'Results page path' },
+    withHeaderSearch: {
+      type: 'select' as const, label: 'On the results page, when the header has a search box too',
+      options: [
+        { value: 'hide', label: 'Hide this one (the header box shows the search)' },
+        { value: 'show', label: 'Show both' },
+      ],
+    },
     // Content types (narrowed to installed modules by resolveFields)
     ...Object.fromEntries(SOURCE_FIELD_MAP.map((m) => [m.field, { type: 'select' as const, label: m.label, options: yesNo }])),
     // Appearance
@@ -440,6 +451,7 @@ export const siteSearchPuckComponent = {
     hotkey: 'none',
     autoFocus: 'no',
     resultsPath: '/search',
+    withHeaderSearch: 'hide',
     searchPages: 'yes',
     searchProducts: 'yes',
     searchCategories: 'yes',

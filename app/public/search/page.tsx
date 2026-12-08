@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { modulePublicExtensionPointComponents as moduleExtensionPointComponents } from '@/lib/modules/extension-points.public'
 import { resolveThemeLayout } from '@/lib/layout/resolveThemeLayout'
 import { getModuleLayoutPuckRscConfig } from '@/lib/puck/config.rsc'
-import { injectSearchContext } from '@/modules/search/lib/inject-search-context'
+import { injectSearchContext, layoutHasSearchBox, dropDuplicateSearchBoxes } from '@/modules/search/lib/inject-search-context'
 import type { PuckData } from '@/modules/search/lib/types'
 import { SiteSearchBlockRsc } from '@/modules/search/components/puck/SiteSearchBlock.rsc'
 import { siteSearchPuckComponent } from '@/modules/search/components/puck/SiteSearchBlock'
@@ -36,9 +36,17 @@ export default async function SearchPage({ searchParams }: Props) {
     searchSourcesParam: first(sp.sources).slice(0, 300),
   }
 
-  const layout = await resolveThemeLayout('searchResults', { moduleName: 'search' })
+  // The header is resolved by the public layout for this same request; the
+  // published-layouts read behind resolveThemeLayout is request-cached, so this
+  // costs no second query. Only its display conditions are re-scored here.
+  const [layout, headerLayout] = await Promise.all([
+    resolveThemeLayout('searchResults', { moduleName: 'search' }),
+    resolveThemeLayout('header', { pathname: '/search', isHomepage: false }),
+  ])
+  const headerHasSearch = layoutHasSearchBox(headerLayout?.builderData)
   if (layout?.builderData) {
-    const data = injectSearchContext(layout.builderData as PuckData, ctx)
+    const injected = injectSearchContext(layout.builderData as PuckData, ctx)
+    const data = headerHasSearch ? dropDuplicateSearchBoxes(injected) : injected
     return <CactusRender config={getModuleLayoutPuckRscConfig('searchResults') as any} data={data as any} />
   }
 
@@ -57,9 +65,11 @@ export default async function SearchPage({ searchParams }: Props) {
     // (searchBoxPaddingClasses / searchResultsPaddingClasses), so putting one
     // here as well would pad the page twice over.
     <div style={{ maxWidth: shopCards ? 1200 : 860, margin: '0 auto', padding: '2rem 0' }}>
-      <div style={{ marginBottom: '1.5rem' }}>
-        <SiteSearchBlockRsc {...boxProps} />
-      </div>
+      {!headerHasSearch && (
+        <div style={{ marginBottom: '1.5rem' }}>
+          <SiteSearchBlockRsc {...boxProps} />
+        </div>
+      )}
       <SiteSearchResultsBlockRsc {...resultsProps} />
     </div>
   )

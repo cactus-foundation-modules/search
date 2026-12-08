@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { SearchHit } from '@/modules/search/lib/types'
 import { SOURCE_LABELS, type SearchSourceKey } from '@/modules/search/lib/types'
 import { ResultRow, ProductCardLite, ArticleCardLite, groupHits, type HitDisplayOptions } from './ResultCard'
@@ -89,6 +89,22 @@ function CloseIcon() {
   )
 }
 
+// The term in the address when this page IS the results page, else ''. A box
+// the page did not inject a query into (the one in the site header - the header
+// renders outside the /search page, so nothing hands it the term) shows this
+// instead, which is what lets the results page drop its own box: the shopper
+// still sees what they searched for, in the field they typed it into.
+function urlTermFor(resultsPath: string): string {
+  const path = (resultsPath || '/search').replace(/\/+$/, '') || '/'
+  const here = window.location.pathname.replace(/\/+$/, '') || '/'
+  if (here !== path) return ''
+  return (new URLSearchParams(window.location.search).get('q') ?? '').trim().slice(0, 200)
+}
+
+// Every arrival on the results page is a full page load (the box and the result
+// links all navigate the whole document), so there is nothing to subscribe to.
+const noSubscribe = () => () => {}
+
 function resultsHref(config: SearchBoxPublicConfig, q: string): string {
   const params = new URLSearchParams({ q })
   if (config.sources.length) params.set('sources', config.sources.join(','))
@@ -96,7 +112,13 @@ function resultsHref(config: SearchBoxPublicConfig, q: string): string {
 }
 
 export default function SearchBoxClient({ config }: { config: SearchBoxPublicConfig }) {
-  const [q, setQ] = useState(config.initialQuery)
+  // Value only - no fetch, no dropdown - so nothing pops open over the results
+  // on arrival. `null` = untouched, follow the address; once the shopper types
+  // or clears, their value wins. The server snapshot is '' (no address there),
+  // so hydration matches and React fills the term in straight after.
+  const urlTerm = useSyncExternalStore(noSubscribe, () => urlTermFor(config.resultsPath), () => '')
+  const [typed, setQ] = useState<string | null>(config.initialQuery || null)
+  const q = typed ?? urlTerm
   const [open, setOpen] = useState(false)
   const [overlayOpen, setOverlayOpen] = useState(false)
   const [hits, setHits] = useState<SearchHit[]>([])
