@@ -20,6 +20,7 @@ function mapRow(r: Record<string, unknown>): SearchSettings {
       skuStaff: (r.sku_search_staff as boolean | undefined) ?? DEFAULT_PRODUCT_CODE_SEARCH.skuStaff,
       saleSkuStaff: (r.sale_sku_search_staff as boolean | undefined) ?? DEFAULT_PRODUCT_CODE_SEARCH.saleSkuStaff,
     },
+    draftsForStaff: (r.drafts_search_staff as boolean | undefined) ?? false,
     lastIndexAt: (r.last_index_at as Date | null) ?? null,
     updatedAt: r.updated_at as Date,
   }
@@ -29,6 +30,7 @@ const DEFAULTS: SearchSettings = {
   id: 'singleton', language: 'english', sources: {}, weights: {},
   queryLogging: true, logRetentionDays: 90, excerptLength: 160,
   productCodes: { ...DEFAULT_PRODUCT_CODE_SEARCH },
+  draftsForStaff: false,
   lastIndexAt: null, updatedAt: new Date(0),
 }
 
@@ -47,6 +49,7 @@ export type UpdateSearchSettingsInput = Partial<{
   logRetentionDays: number
   excerptLength: number
   productCodes: Partial<ProductCodeSearch>
+  draftsForStaff: boolean
 }>
 
 export async function updateSearchSettings(input: UpdateSearchSettingsInput): Promise<SearchSettings> {
@@ -62,12 +65,12 @@ export async function updateSearchSettings(input: UpdateSearchSettingsInput): Pr
       "id", "language", "sources", "weights", "query_logging",
       "log_retention_days", "excerpt_length",
       "sku_search_public", "sale_sku_search_public", "sku_search_staff", "sale_sku_search_staff",
-      "last_index_at", "updated_at"
+      "drafts_search_staff", "last_index_at", "updated_at"
     ) VALUES (
       'singleton', ${merged.language}, ${JSON.stringify(merged.sources)}::jsonb, ${JSON.stringify(merged.weights)}::jsonb,
       ${merged.queryLogging}, ${merged.logRetentionDays}, ${merged.excerptLength},
       ${codes.skuPublic}, ${codes.saleSkuPublic}, ${codes.skuStaff}, ${codes.saleSkuStaff},
-      ${merged.lastIndexAt}, CURRENT_TIMESTAMP
+      ${merged.draftsForStaff}, ${merged.lastIndexAt}, CURRENT_TIMESTAMP
     )
     ON CONFLICT ("id") DO UPDATE SET
       "language" = ${merged.language},
@@ -80,6 +83,7 @@ export async function updateSearchSettings(input: UpdateSearchSettingsInput): Pr
       "sale_sku_search_public" = ${codes.saleSkuPublic},
       "sku_search_staff" = ${codes.skuStaff},
       "sale_sku_search_staff" = ${codes.saleSkuStaff},
+      "drafts_search_staff" = ${merged.draftsForStaff},
       "updated_at" = CURRENT_TIMESTAMP
   `
   return getSearchSettings()

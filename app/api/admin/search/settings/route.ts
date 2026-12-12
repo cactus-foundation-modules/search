@@ -21,6 +21,7 @@ const updateSchema = z.object({
     skuStaff: z.boolean(),
     saleSkuStaff: z.boolean(),
   }).partial().optional(),
+  draftsForStaff: z.boolean().optional(),
 })
 
 export async function GET() {

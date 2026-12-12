@@ -9,6 +9,8 @@ import type { SearchAdapter } from './types'
 // builds without shop). Visibility predicates mirror modules/shop/lib/sitemap.ts:
 // products need status = 'ACTIVE' AND catalogue_hidden = false (hidden rows are
 // shop-variations children); categories/collections must contain a product.
+// Draft products are indexed too, at tier 'staff', which a search only returns
+// to signed-in shop staff while the settings allow it (lib/query.ts).
 // Prices and stock are deliberately NOT indexed - the query path live-joins
 // them so a sale never shows a stale figure.
 
@@ -40,18 +42,13 @@ export const shopProductAdapter: SearchAdapter = {
 
   async listIds() {
     const rows = await prisma.$queryRaw<Array<{ id: string }>>`
-      SELECT "id" FROM "shp_products" WHERE "status" = 'ACTIVE' AND "catalogue_hidden" = false
+      SELECT "id" FROM "shp_products" WHERE "status" IN ('ACTIVE', 'DRAFT') AND "catalogue_hidden" = false
     `
     return rows.map((r) => r.id)
   },
 
   async listChangedSince(since) {
-    if (!since) {
-      const rows = await prisma.$queryRaw<Array<{ id: string }>>`
-        SELECT "id" FROM "shp_products" WHERE "status" = 'ACTIVE' AND "catalogue_hidden" = false
-      `
-      return rows.map((r) => r.id)
-    }
+    if (!since) return shopProductAdapter.listIds()
     // A product's own row is not the whole document any more: a companion
     // module's contributed text (variation codes) moves without shop's
     // `updated_at` moving, so those parents are folded in here or an
@@ -67,7 +64,7 @@ export const shopProductAdapter: SearchAdapter = {
 
   async fetchDocuments(ids, opts) {
     const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
-      SELECT p."id", p."name", p."slug", p."sku", p."short_description", p."description",
+      SELECT p."id", p."name", p."slug", p."sku", p."short_description", p."description", p."status",
              -- Through the row's JSON rather than by name: a shop older than its
              -- sale SKU column answers null here instead of failing the batch.
              to_jsonb(p) ->> 'sale_sku' AS sale_sku,
@@ -84,7 +81,7 @@ export const shopProductAdapter: SearchAdapter = {
                 JOIN "shp_tags" t ON t."id" = pt."tag_id"
                 WHERE pt."product_id" = p."id") AS tag_names
       FROM "shp_products" p
-      WHERE p."id" = ANY(${ids}) AND p."status" = 'ACTIVE' AND p."catalogue_hidden" = false
+      WHERE p."id" = ANY(${ids}) AND p."status" IN ('ACTIVE', 'DRAFT') AND p."catalogue_hidden" = false
     `
     // Codes another module holds for these products - shop-variations answers
     // with every variation's SKU and sale SKU, so a variation code finds the
@@ -113,7 +110,7 @@ export const shopProductAdapter: SearchAdapter = {
         url: productsAtRoot ? `/${r.slug as string}` : `/shop/products/${r.slug as string}`,
         imageUrl: (r.image_url as string | null) ?? null,
         extra: r.category_names ? { categories: r.category_names as string } : null,
-        tier: 'public',
+        tier: r.status === 'DRAFT' ? 'staff' : 'public',
         sourceUpdatedAt: (r.updated_at as Date | null) ?? null,
         codes: [(r.sku as string | null) ?? '', contributed.codes.get(r.id as string) ?? ''].filter(Boolean).join(' '),
         saleCodes: [(r.sale_sku as string | null) ?? '', contributed.saleCodes.get(r.id as string) ?? ''].filter(Boolean).join(' '),

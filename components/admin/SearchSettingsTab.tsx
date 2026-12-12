@@ -106,6 +106,7 @@ function SettingsForm() {
           logRetentionDays: settings.logRetentionDays,
           excerptLength: settings.excerptLength,
           productCodes: settings.productCodes,
+          draftsForStaff: settings.draftsForStaff,
         }),
       })
       if (!res.ok) throw new Error('Save failed')
@@ -213,6 +214,18 @@ function SettingsForm() {
               Sale SKU
             </label>
           </div>
+          <label className="settings-check">
+            <input
+              type="checkbox"
+              checked={settings.draftsForStaff}
+              onChange={(e) => setSettings({ ...settings, draftsForStaff: e.target.checked })}
+            />
+            Staff find draft products too
+            <InfoTip>
+              By name or by code, badged &quot;Draft&quot;, for anyone signed in with shop access. Shoppers never see
+              them. Takes effect straight away.
+            </InfoTip>
+          </label>
         </div>
       )}
 

@@ -118,8 +118,14 @@ suite('search product codes, against a real Postgres', () => {
     await db.$executeRawUnsafe(`INSERT INTO "shp_products" ("id", "name", "slug", "sku", "sale_sku", "short_description", "price") VALUES
       ('p-desk', 'White Bench Desk', 'white-bench-desk', 'DSK-1600-W', 'CLR-99X', 'A long white bench desk.', 300),
       ('p-ped', 'Walnut Pedestal', 'walnut-pedestal', 'PED-22', NULL, 'Three drawers in walnut.', 150)`)
-    const docs = await mod.shop.shopProductAdapter.fetchDocuments(['p-desk', 'p-ped'], { excerptLength: 160 })
-    expect(docs).toHaveLength(2)
+    await db.$executeRawUnsafe(`INSERT INTO "shp_products" ("id", "name", "slug", "sku", "status", "short_description", "price") VALUES
+      ('p-draft', 'Maple Cantilever Desk', 'maple-cantilever-desk', 'MCD-140', 'DRAFT', 'Not on sale yet.', 400),
+      ('p-gone', 'Archived Stool', 'archived-stool', 'ARC-1', 'ARCHIVED', 'Long gone.', 20)`)
+    const ids = await mod.shop.shopProductAdapter.listIds()
+    expect([...ids].sort()).toEqual(['p-desk', 'p-draft', 'p-ped'])
+    const docs = await mod.shop.shopProductAdapter.fetchDocuments(ids, { excerptLength: 160 })
+    expect(docs).toHaveLength(3)
+    expect(docs.find((d) => d.entityId === 'p-draft')?.tier).toBe('staff')
     for (const doc of docs) await mod.indexer.upsertDocument(doc, 'english')
   }, 300_000)
 
@@ -132,7 +138,7 @@ suite('search product codes, against a real Postgres', () => {
 
   const ids = async (q: string, isShopStaff: boolean) => {
     const result = await mod.query.searchDocuments({ q, includeMembersTier: isShopStaff, isShopStaff, limit: 10, offset: 0, highlight: true })
-    return { ids: result.hits.map((h) => h.entityId), relaxed: result.relaxed }
+    return { ids: result.hits.map((h) => h.entityId), relaxed: result.relaxed, drafts: result.hits.filter((h) => h.draft).map((h) => h.entityId) }
   }
   const setCodes = (productCodes: Parameters<typeof mod.settings.updateSearchSettings>[0]['productCodes']) =>
     mod.settings.updateSearchSettings({ productCodes })
@@ -154,6 +160,7 @@ suite('search product codes, against a real Postgres', () => {
 
   it('defaults: everyone finds by SKU, nobody by sale SKU', async () => {
     const settings = await mod.settings.getSearchSettings()
+    expect(settings.draftsForStaff).toBe(false)
     expect(settings.productCodes).toEqual({ skuPublic: true, saleSkuPublic: false, skuStaff: true, saleSkuStaff: false })
     expect((await ids('DSK-1600-W', false)).ids).toEqual(['p-desk'])
     expect((await ids('CLR-99X', false)).ids).toEqual([])
@@ -189,9 +196,9 @@ suite('search product codes, against a real Postgres', () => {
   it('a search split between a code and words is a full match, not a near miss', async () => {
     await setCodes({ skuPublic: true, saleSkuPublic: true })
     const split = await ids('PED-22 walnut', false)
-    expect(split).toEqual({ ids: ['p-ped'], relaxed: false })
+    expect(split).toEqual({ ids: ['p-ped'], relaxed: false, drafts: [] })
     const both = await ids('CLR-99X DSK-1600-W', false)
-    expect(both).toEqual({ ids: ['p-desk'], relaxed: false })
+    expect(both).toEqual({ ids: ['p-desk'], relaxed: false, drafts: [] })
     expect(await mod.query.searchProductIds({ q: 'PED-22 walnut', includeMembersTier: false, isShopStaff: false, limit: 50 })).toEqual(['p-ped'])
   })
 
@@ -208,5 +215,28 @@ suite('search product codes, against a real Postgres', () => {
     const mixed = await ids('walnut zebra', false)
     expect(mixed.ids[0]).toBe('pg-1')
     expect(mixed.ids).toContain('p-ped')
+  })
+
+  it('drafts: nobody by default, staff only once switched on, never shoppers', async () => {
+    await setCodes({ skuPublic: true, skuStaff: true })
+    expect((await ids('maple cantilever', true)).ids).toEqual([])
+    expect((await ids('MCD-140', true)).ids).toEqual([])
+    await mod.settings.updateSearchSettings({ draftsForStaff: true })
+    expect((await mod.settings.getSearchSettings()).draftsForStaff).toBe(true)
+    expect(await ids('maple cantilever', true)).toEqual({ ids: ['p-draft'], relaxed: false, drafts: ['p-draft'] })
+    expect((await ids('MCD-140', true)).drafts).toEqual(['p-draft'])
+    expect((await ids('maple cantilever', false)).ids).toEqual([])
+    expect((await ids('MCD-140', false)).ids).toEqual([])
+    expect(await mod.query.searchProductIds({ q: 'MCD-140', includeMembersTier: true, isShopStaff: true, limit: 50 })).toEqual(['p-draft'])
+    expect(await mod.query.searchProductIds({ q: 'MCD-140', includeMembersTier: false, isShopStaff: false, limit: 50 })).toEqual([])
+  })
+
+  it('a draft published since indexing is live for everyone, one pulled back is gone for shoppers', async () => {
+    await mod.prisma.prisma.$executeRawUnsafe(`UPDATE "shp_products" SET "status" = 'ACTIVE' WHERE "id" = 'p-draft'`)
+    expect((await ids('maple cantilever', true)).drafts).toEqual([])
+    await mod.prisma.prisma.$executeRawUnsafe(`UPDATE "shp_products" SET "status" = 'DRAFT' WHERE "id" = 'p-ped'`)
+    // Still indexed as public, but no longer live: a shopper loses it at once.
+    expect((await ids('walnut pedestal', false)).ids).toEqual([])
+    expect((await ids('walnut pedestal', true)).drafts).toEqual(['p-ped'])
   })
 })

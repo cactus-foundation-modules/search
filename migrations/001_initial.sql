@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS "srch_settings" (
   "sale_sku_search_public" BOOLEAN NOT NULL DEFAULT false,
   "sku_search_staff"       BOOLEAN NOT NULL DEFAULT true,
   "sale_sku_search_staff"  BOOLEAN NOT NULL DEFAULT false,
+  -- Staff find draft products (indexed at tier 'staff'; see 003_staff_drafts.sql).
+  "drafts_search_staff"    BOOLEAN NOT NULL DEFAULT false,
   -- High-water mark of the last COMPLETED index run (drives incremental runs)
   "last_index_at"      TIMESTAMPTZ,
   "updated_at"         TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -41,6 +43,7 @@ CREATE TABLE IF NOT EXISTS "srch_documents" (
   -- Card data: category names, author, badge label - text only, never prices/stock
   "extra"             JSONB,
   -- 'public' | 'members' (members-only boards / member profiles)
+  -- | 'staff' (draft products, for signed-in shop staff only)
   "tier"              TEXT NOT NULL DEFAULT 'public',
   "source_updated_at" TIMESTAMPTZ,
   "indexed_at"        TIMESTAMPTZ NOT NULL DEFAULT NOW(),

@@ -29,7 +29,9 @@ export const SOURCE_LABELS: Record<SearchSourceKey, string> = {
   'member': 'Member',
 }
 
-export type SearchTier = 'public' | 'members'
+// 'staff': draft products, returned only to signed-in shop staff and only
+// while the settings say staff find drafts.
+export type SearchTier = 'public' | 'members' | 'staff'
 
 // One entity as handed from an adapter to the indexer.
 export type SearchDocument = {
@@ -58,6 +60,8 @@ export type SearchSettings = {
   logRetentionDays: number
   excerptLength: number
   productCodes: ProductCodeSearch
+  // Staff (signed in, shop access) find draft products too.
+  draftsForStaff: boolean
   lastIndexAt: Date | null
   updatedAt: Date
 }
@@ -105,6 +109,8 @@ export type SearchHit = {
   // `from` marks a genuine price range (a product whose variations differ in
   // price): the renderer prefixes "From" and `now` is the cheapest variation.
   price: { now: string; was: string | null; symbol: string; from?: boolean } | null
+  // A draft product, only ever in a staff member's results. Badged as such.
+  draft?: boolean
   rank: number
 }
 

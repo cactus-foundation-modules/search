@@ -158,34 +158,44 @@ async function resolveFromPrices(productIds: string[]): Promise<Map<string, Card
 // ACTIVE, not hidden from the catalogue, and not one the shop is keeping off
 // its listings for being out of stock. Asked live wherever product ids leave
 // this file, because the index stores none of it and lags all of it.
-type ListableProduct = { price: string; sale_price: string | null }
+type ListableProduct = { price: string; sale_price: string | null; draft: boolean }
 
-async function listableProducts(productIds: string[]): Promise<Map<string, ListableProduct>> {
+// `staffDrafts`: this searcher may be shown drafts (staff, with the setting on).
+// The index only says what a product WAS when indexed; a product published or
+// pulled back to draft since is judged by what it is now.
+async function listableProducts(productIds: string[], staffDrafts: boolean): Promise<Map<string, ListableProduct>> {
+  const statusSql = staffDrafts ? Prisma.sql`"status" IN ('ACTIVE', 'DRAFT')` : Prisma.sql`"status" = 'ACTIVE'`
   const [rows, hidden] = await Promise.all([
-    prisma.$queryRaw<Array<{ id: string; price: string; sale_price: string | null }>>`
-      SELECT "id", "price"::text AS price, "sale_price"::text AS sale_price
+    prisma.$queryRaw<Array<{ id: string; price: string; sale_price: string | null; status: string }>>`
+      SELECT "id", "price"::text AS price, "sale_price"::text AS sale_price, "status"
       FROM "shp_products"
-      WHERE "id" = ANY(${productIds}) AND "status" = 'ACTIVE' AND "catalogue_hidden" = false
+      WHERE "id" = ANY(${productIds}) AND ${statusSql} AND "catalogue_hidden" = false
     `,
     resolveHiddenProductIds(productIds),
   ])
   const out = new Map<string, ListableProduct>()
   for (const row of rows) {
     if (hidden.has(row.id)) continue
-    out.set(row.id, { price: row.price, sale_price: row.sale_price })
+    out.set(row.id, { price: row.price, sale_price: row.sale_price, draft: row.status === 'DRAFT' })
   }
   return out
+}
+
+// Which index tiers this searcher may see.
+function tierSqlFor(includeMembersTier: boolean, staffDrafts: boolean): Prisma.Sql {
+  const tiers = ['public', ...(includeMembersTier ? ['members'] : []), ...(staffDrafts ? ['staff'] : [])]
+  return Prisma.sql`d."tier" IN (${Prisma.join(tiers)})`
 }
 
 // Live price/visibility for product hits. The index never stores money or
 // stock: prices move (sales, sheet imports) while the index sleeps. A product
 // that is no longer publicly visible is dropped here even if the index lags.
-async function enrichProductHits(hits: SearchHit[]): Promise<SearchHit[]> {
+async function enrichProductHits(hits: SearchHit[], staffDrafts: boolean): Promise<SearchHit[]> {
   const productIds = hits.filter((h) => h.source === 'shop-product').map((h) => h.entityId)
   if (productIds.length === 0) return hits
   try {
     const [byId, symbol, fromPrices] = await Promise.all([
-      listableProducts(productIds),
+      listableProducts(productIds, staffDrafts),
       shopCurrencySymbol(),
       resolveFromPrices(productIds),
     ])
@@ -203,6 +213,7 @@ async function enrichProductHits(hits: SearchHit[]): Promise<SearchHit[]> {
       const from = fromPrices.get(hit.entityId)
       out.push({
         ...hit,
+        ...(row.draft ? { draft: true } : {}),
         price: from
           ? { now: from.price, was: null, symbol, from: from.varies }
           : {
@@ -325,9 +336,8 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
   const lang = settings.language
   const weightsJson = JSON.stringify(settings.weights)
   const access = codeAccessFor(settings.productCodes, opts.isShopStaff)
-  const tierSql = opts.includeMembersTier
-    ? Prisma.sql`d."tier" IN ('public', 'members')`
-    : Prisma.sql`d."tier" = 'public'`
+  const staffDrafts = opts.isShopStaff && settings.draftsForStaff
+  const tierSql = tierSqlFor(opts.includeMembersTier, staffDrafts)
   const sourcesSql = Prisma.sql`d."source" IN (${Prisma.join(sources)})`
   const limit = Math.max(1, Math.min(50, opts.limit))
   const offset = Math.max(0, opts.offset)
@@ -439,7 +449,7 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
   }))
 
   return {
-    hits: await enrichProductHits(hits),
+    hits: await enrichProductHits(hits, staffDrafts),
     total,
     sources,
     relaxed,
@@ -470,9 +480,8 @@ export async function searchProductIds(opts: {
   const settings = await getSearchSettings()
   const lang = settings.language
   const weightsJson = JSON.stringify(settings.weights)
-  const tierSql = opts.includeMembersTier
-    ? Prisma.sql`d."tier" IN ('public', 'members')`
-    : Prisma.sql`d."tier" = 'public'`
+  const staffDrafts = opts.isShopStaff && settings.draftsForStaff
+  const tierSql = tierSqlFor(opts.includeMembersTier, staffDrafts)
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit) || 1))
   const parsed = parseQuery(q)
   const access = codeAccessFor(settings.productCodes, opts.isShopStaff)
@@ -503,7 +512,7 @@ export async function searchProductIds(opts: {
 
   const ids = rows.map((r) => r.entity_id)
   try {
-    const listable = await listableProducts(ids)
+    const listable = await listableProducts(ids, staffDrafts)
     return ids.filter((id) => listable.has(id))
   } catch {
     // Shop table vanished mid-query (uninstall race): no product grid.

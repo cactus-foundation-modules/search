@@ -96,6 +96,7 @@ export function ResultRow({ hit, opts, active, id }: {
         <span className="srch-row-title">{hit.title}</span>
         {text && <span className="srch-row-excerpt">{text}</span>}
         <span className="srch-row-meta">
+          {hit.draft && <span className="srch-badge">Draft</span>}
           {opts.showTypeBadges && <span className="srch-badge">{SOURCE_LABELS[hit.source]}</span>}
           {opts.showPrices && <HitPrice hit={hit} />}
           {opts.showDates && hit.date && hit.source !== 'shop-product' && (
@@ -134,6 +135,7 @@ export function ProductCardLite({ hit, active, id }: { hit: SearchHit; active?: 
       </span>
       <span className="srch-card-body" style={{ display: 'block' }}>
         <span className="srch-card-name" style={{ display: 'block' }}>{hit.title}</span>
+        {hit.draft && <span className="srch-badge">Draft</span>}
         <span className="srch-card-pricerow" style={{ display: 'block' }}>
           <HitPrice hit={hit} />
         </span>
