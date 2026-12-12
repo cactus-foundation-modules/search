@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import { splitPrefix, looseTerms } from './query-terms'
+import { splitPrefix, looseTerms, codePieces } from './query-terms'
 import { parseQuerySizes, sizeToken, type QuerySize } from './size-terms'
 
 // The tsquery expressions lib/query.ts matches and ranks with, built from a
@@ -66,4 +66,11 @@ export function termTsQueries(language: string, parsed: ParsedQuery): Prisma.Sql
     ...words.map((w) => Prisma.sql`to_tsquery(${language}::regconfig, ${w + ':*'})`),
     ...parsed.sizes.map((s) => sizeQuery(language, s)),
   ]
+}
+
+/** Any piece of the search, for netting documents whose words are split
+ *  between their text and their codes. Null for a single-term search. */
+export function codePiecesTsQuery(language: string, q: string): Prisma.Sql | null {
+  const pieces = codePieces(q)
+  return pieces ? Prisma.sql`to_tsquery(${language}::regconfig, ${pieces})` : null
 }

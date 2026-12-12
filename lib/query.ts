@@ -3,9 +3,9 @@ import { Prisma } from '@prisma/client'
 import { getInstalledManifests } from '@/lib/modules/live-status'
 import { getSearchSettings } from './settings'
 import { listAvailableSources } from './indexer'
-import { parseQuery, strictTsQuery, looseTsQuery, termTsQueries, type ParsedQuery } from './tsquery'
-import type { SearchHit, SearchSourceKey } from './types'
-import { isSearchSourceKey } from './types'
+import { parseQuery, strictTsQuery, looseTsQuery, termTsQueries, codePiecesTsQuery, type ParsedQuery } from './tsquery'
+import type { CodeAccess, SearchHit, SearchSourceKey } from './types'
+import { codeAccessFor, isSearchSourceKey } from './types'
 
 export type SnippetLength = 'short' | 'medium' | 'long'
 
@@ -17,6 +17,9 @@ export type SearchQueryOptions = {
   // True when the requester has a session (admin or member) - widens results
   // to tier 'members' documents (members-only boards, members-only profiles).
   includeMembersTier: boolean
+  // True when the requester is signed-in staff with shop access - lets the
+  // staff-only product code switches apply (see ProductCodeSearch).
+  isShopStaff: boolean
   limit: number
   offset: number
   sort?: 'relevance' | 'newest'
@@ -248,14 +251,48 @@ function titleCoverage(language: string, parsed: ParsedQuery): Prisma.Sql {
   return Prisma.sql`((${Prisma.join(hits, ' + ')})::float8 / GREATEST(1, ${Prisma.join(counted, ' + ')}))`
 }
 
+// Product codes live in vectors of their own (see lib/indexer.ts), joined to a
+// search only when the settings let this searcher match on them.
+function codeVectors(access: CodeAccess): Prisma.Sql[] {
+  const out: Prisma.Sql[] = []
+  if (access.sku) out.push(Prisma.sql`COALESCE(d."code_vector", ''::tsvector)`)
+  if (access.saleSku) out.push(Prisma.sql`COALESCE(d."sale_code_vector", ''::tsvector)`)
+  return out
+}
+
+// Everything this search may match on, as one vector - for ranking and for the
+// final check of a split match. Never used to FIND rows: a concatenation has
+// no index, so matchSql below finds candidates through the column indexes.
+function searchableVector(access: CodeAccess): Prisma.Sql {
+  const codes = codeVectors(access)
+  if (codes.length === 0) return Prisma.sql`d."search_vector"`
+  return Prisma.sql`(d."search_vector" || ${Prisma.join(codes, ' || ')})`
+}
+
+// Whether a document matches. With no codes allowed this is exactly the old
+// single-index match. With codes, each vector is tried on its own (each has a
+// GIN index), plus one arm for a search split between text and codes - "DS-CLR-1
+// walnut" - which nets candidates by any piece of the search in a code vector
+// and then checks the whole search against the joined vector.
+function matchSql(access: CodeAccess, tq: () => Prisma.Sql, pieces: (() => Prisma.Sql) | null): Prisma.Sql {
+  const codes = codeVectors(access)
+  if (codes.length === 0) return Prisma.sql`d."search_vector" @@ ${tq()}`
+  const arms = [Prisma.sql`d."search_vector" @@ ${tq()}`, ...codes.map((c) => Prisma.sql`${c} @@ ${tq()}`)]
+  if (pieces) {
+    const netted = codes.map((c) => Prisma.sql`${c} @@ ${pieces()}`)
+    arms.push(Prisma.sql`((${Prisma.join(netted, ' OR ')}) AND ${searchableVector(access)} @@ ${tq()})`)
+  }
+  return Prisma.sql`(${Prisma.join(arms, ' OR ')})`
+}
+
 // The one relevance figure, shared by the paged query and the product-id sweep
 // behind the filter grid, so the two can never disagree about which product
 // comes first. `tq` is a fresh tsquery expression - Prisma re-binds parameters
 // per use site, so each caller passes its own. The coverage tier stays below
 // titleBoost's lowest, so a title holding the whole search still comes first.
-function relevance(tq: Prisma.Sql, weightsJson: string, q: string, language: string, parsed: ParsedQuery): Prisma.Sql {
+function relevance(tq: Prisma.Sql, weightsJson: string, q: string, language: string, parsed: ParsedQuery, access: CodeAccess): Prisma.Sql {
   return Prisma.sql`
-    (ts_rank_cd(d."search_vector", ${tq})
+    (ts_rank_cd(${searchableVector(access)}, ${tq})
       * COALESCE((${weightsJson}::jsonb->>d."source")::numeric, 1)
       + ${titleBoost(q)}
       + ${TITLE_COVERAGE_WEIGHT} * ${titleCoverage(language, parsed)})::float8
@@ -287,6 +324,7 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
   const settings = await getSearchSettings()
   const lang = settings.language
   const weightsJson = JSON.stringify(settings.weights)
+  const access = codeAccessFor(settings.productCodes, opts.isShopStaff)
   const tierSql = opts.includeMembersTier
     ? Prisma.sql`d."tier" IN ('public', 'members')`
     : Prisma.sql`d."tier" = 'public'`
@@ -303,7 +341,11 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
   const strictTq = () => strictTsQuery(lang, parsed)
   const loose = looseTsQuery(lang, parsed)
   const looseTq = loose ? () => loose : null
-  const matches = (tq: Prisma.Sql) => Prisma.sql`d."search_vector" @@ ${tq}`
+  const piecesTq = codePiecesTsQuery(lang, q)
+  const pieces = piecesTq ? () => piecesTq : null
+  // An any-term search needs no split arm: any one term is wholly in one vector.
+  const matches = (tq: () => Prisma.Sql) => matchSql(access, tq, pieces)
+  const matchesAny = (tq: () => Prisma.Sql) => matchSql(access, tq, null)
 
   // Every part is a factory so each use site builds its own fragment, as the
   // single-expression version of this did. `first` floats the rows it is true
@@ -344,8 +386,8 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
   try {
     let countRows: Array<{ total: bigint; products: bigint }>
     ;[rows, countRows] = await run({
-      match: () => matches(strictTq()),
-      rank: () => relevance(strictTq(), weightsJson, q, lang, parsed),
+      match: () => matches(strictTq),
+      rank: () => relevance(strictTq(), weightsJson, q, lang, parsed, access),
       headlineTq: strictTq,
     })
     total = strictTotal = Number(countRows[0]?.total ?? 0)
@@ -354,8 +396,8 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
     if (strictTotal === 0 && looseTq) {
       // Every term required found nothing - retry on any term before giving up.
       const [looseRows, looseCount] = await run({
-        match: () => matches(looseTq()),
-        rank: () => relevance(looseTq(), weightsJson, q, lang, parsed),
+        match: () => matchesAny(looseTq),
+        rank: () => relevance(looseTq(), weightsJson, q, lang, parsed, access),
         headlineTq: looseTq,
       })
       if (Number(looseCount[0]?.total ?? 0) > 0) {
@@ -368,10 +410,10 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
       // below the word-perfect hits rather than not at all; nothing else is
       // loosened, so a search that was about articles stays about articles.
       const [mixedRows, mixedCount] = await run({
-        match: () => Prisma.sql`(${matches(strictTq())} OR (d."source" = 'shop-product' AND ${matches(looseTq())}))`,
-        rank: () => Prisma.sql`CASE WHEN ${matches(strictTq())} THEN ${relevance(strictTq(), weightsJson, q, lang, parsed)} ELSE ${relevance(looseTq(), weightsJson, q, lang, parsed)} END`,
+        match: () => Prisma.sql`(${matches(strictTq)} OR (d."source" = 'shop-product' AND ${matchesAny(looseTq)}))`,
+        rank: () => Prisma.sql`CASE WHEN ${matches(strictTq)} THEN ${relevance(strictTq(), weightsJson, q, lang, parsed, access)} ELSE ${relevance(looseTq(), weightsJson, q, lang, parsed, access)} END`,
         headlineTq: looseTq,
-        first: () => matches(strictTq()),
+        first: () => matches(strictTq),
       })
       if (Number(mixedCount[0]?.products ?? 0) > 0) {
         ;[rows, total] = [mixedRows, Number(mixedCount[0]?.total ?? 0)]
@@ -417,6 +459,7 @@ export async function searchDocuments(opts: SearchQueryOptions): Promise<SearchQ
 export async function searchProductIds(opts: {
   q: string
   includeMembersTier: boolean
+  isShopStaff: boolean
   limit: number
 }): Promise<string[]> {
   const q = opts.q.trim()
@@ -432,23 +475,26 @@ export async function searchProductIds(opts: {
     : Prisma.sql`d."tier" = 'public'`
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit) || 1))
   const parsed = parseQuery(q)
+  const access = codeAccessFor(settings.productCodes, opts.isShopStaff)
+  const piecesTq = codePiecesTsQuery(lang, q)
+  const pieces = piecesTq ? () => piecesTq : null
 
-  const run = (makeTq: () => Prisma.Sql) => prisma.$queryRaw<Array<{ entity_id: string }>>`
+  const run = (makeTq: () => Prisma.Sql, split: (() => Prisma.Sql) | null) => prisma.$queryRaw<Array<{ entity_id: string }>>`
     SELECT d."entity_id"
     FROM "srch_documents" d
-    WHERE d."source" = 'shop-product' AND ${tierSql} AND d."search_vector" @@ ${makeTq()}
-    ORDER BY ${relevance(makeTq(), weightsJson, q, lang, parsed)} DESC, d."source_updated_at" DESC NULLS LAST
+    WHERE d."source" = 'shop-product' AND ${tierSql} AND ${matchSql(access, makeTq, split)}
+    ORDER BY ${relevance(makeTq(), weightsJson, q, lang, parsed, access)} DESC, d."source_updated_at" DESC NULLS LAST
     LIMIT ${limit}
   `
 
   let rows: Array<{ entity_id: string }>
   try {
-    rows = await run(() => strictTsQuery(lang, parsed))
+    rows = await run(() => strictTsQuery(lang, parsed), pieces)
     // Every term required found no product - retry on any term, as the paged
     // query does, so the grid holds the same products the list would. Here
     // that covers both of its fallbacks: nothing at all, and articles only.
     const loose = looseTsQuery(lang, parsed)
-    if (rows.length === 0 && loose) rows = await run(() => loose)
+    if (rows.length === 0 && loose) rows = await run(() => loose, null)
   } catch {
     // A malformed tsquery must never 500 a public page.
     return []

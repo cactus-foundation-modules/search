@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS "srch_settings" (
   "query_logging"      BOOLEAN NOT NULL DEFAULT true,
   "log_retention_days" INTEGER NOT NULL DEFAULT 90,
   "excerpt_length"     INTEGER NOT NULL DEFAULT 160,
+  -- Who may find a product by its SKU / sale SKU (see 002_product_code_search.sql).
+  -- Staff are signed-in users with shop access; they can always do what shoppers can.
+  "sku_search_public"      BOOLEAN NOT NULL DEFAULT true,
+  "sale_sku_search_public" BOOLEAN NOT NULL DEFAULT false,
+  "sku_search_staff"       BOOLEAN NOT NULL DEFAULT true,
+  "sale_sku_search_staff"  BOOLEAN NOT NULL DEFAULT false,
   -- High-water mark of the last COMPLETED index run (drives incremental runs)
   "last_index_at"      TIMESTAMPTZ,
   "updated_at"         TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -39,11 +45,17 @@ CREATE TABLE IF NOT EXISTS "srch_documents" (
   "source_updated_at" TIMESTAMPTZ,
   "indexed_at"        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   "search_vector"     TSVECTOR NOT NULL,
+  -- Product codes, kept out of search_vector so a search adds them only when
+  -- the settings allow it for whoever is searching. Empty for everything else.
+  "code_vector"       TSVECTOR,
+  "sale_code_vector"  TSVECTOR,
   CONSTRAINT "srch_documents_source_entity_key" UNIQUE ("source", "entity_id")
 );
 
 CREATE INDEX IF NOT EXISTS "srch_documents_vector_idx" ON "srch_documents" USING GIN ("search_vector");
 CREATE INDEX IF NOT EXISTS "srch_documents_source_idx" ON "srch_documents" ("source");
+CREATE INDEX IF NOT EXISTS "srch_documents_code_vector_idx" ON "srch_documents" USING GIN ("code_vector");
+CREATE INDEX IF NOT EXISTS "srch_documents_sale_code_vector_idx" ON "srch_documents" USING GIN ("sale_code_vector");
 
 -- Query log for the admin analytics view. Query text and counts only - no IPs,
 -- no session or user ids. Purged past log_retention_days by the cron route.

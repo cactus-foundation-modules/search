@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { splitPrefix, looseTerms } from './query-terms'
+import { splitPrefix, looseTerms, codePieces } from './query-terms'
 
 describe('splitPrefix', () => {
   it('holds every leading term back as required text', () => {
@@ -60,5 +60,29 @@ describe('looseTerms', () => {
   it('returns null for a single term - there is nothing to relax', () => {
     expect(looseTerms('desk')).toBeNull()
     expect(looseTerms('  desk  ')).toBeNull()
+  })
+
+  it('splits a code at its punctuation rather than squashing it', () => {
+    // "PED22" matches none of what the parser indexes for "PED-22".
+    expect(looseTerms('PED-22 zebra')).toBe('PED:* | 22:* | zebra:*')
+  })
+
+  it('still counts a punctuated code as one term', () => {
+    expect(looseTerms('PED-22')).toBeNull()
+  })
+})
+
+describe('codePieces', () => {
+  it('nets every piece of a search of more than one term', () => {
+    expect(codePieces('DS-CLR-1 Walnut')).toBe('ds:* | clr:* | 1:* | walnut:*')
+  })
+
+  it('is null for a single term, which only ever matches one vector whole', () => {
+    expect(codePieces('DS-CLR-1')).toBeNull()
+    expect(codePieces('  walnut ')).toBeNull()
+  })
+
+  it('never hands to_tsquery anything but alphanumerics', () => {
+    expect(codePieces("a&b | c:* d!")).toBe('a:* | b:* | c:* | d:*')
   })
 })

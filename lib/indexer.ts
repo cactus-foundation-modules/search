@@ -50,21 +50,26 @@ export async function listAvailableSources(): Promise<Array<{ key: SearchSourceK
   return out
 }
 
+// Codes get vectors of their own, weighted as body text was when they lived in
+// it, so a search the settings let see them ranks exactly as it always did.
 // The vector is built from size-annotated text (lib/size-terms.ts) so "1600"
 // finds "160cm"; the stored title, excerpt and body stay exactly as written,
 // because snippets are cut from them.
-async function upsertDocument(doc: SearchDocument, language: string): Promise<void> {
+export async function upsertDocument(doc: SearchDocument, language: string): Promise<void> {
   const body = doc.body.length > MAX_BODY_CHARS ? doc.body.slice(0, MAX_BODY_CHARS) : doc.body
   await prisma.$executeRaw`
     INSERT INTO "srch_documents" (
       "id", "source", "entity_id", "title", "excerpt", "body", "url",
-      "image_url", "extra", "tier", "source_updated_at", "indexed_at", "search_vector"
+      "image_url", "extra", "tier", "source_updated_at", "indexed_at", "search_vector",
+      "code_vector", "sale_code_vector"
     ) VALUES (
       ${`${doc.source}:${doc.entityId}`}, ${doc.source}, ${doc.entityId}, ${doc.title}, ${doc.excerpt}, ${body}, ${doc.url},
       ${doc.imageUrl}, ${doc.extra ? JSON.stringify(doc.extra) : null}::jsonb, ${doc.tier}, ${doc.sourceUpdatedAt}, NOW(),
       setweight(to_tsvector(${language}::regconfig, ${annotateSizes(doc.title)}), 'A')
         || setweight(to_tsvector(${language}::regconfig, ${annotateSizes(doc.excerpt ?? '')}), 'B')
-        || setweight(to_tsvector(${language}::regconfig, ${annotateSizes(body)}), 'C')
+        || setweight(to_tsvector(${language}::regconfig, ${annotateSizes(body)}), 'C'),
+      setweight(to_tsvector(${language}::regconfig, ${annotateSizes(doc.codes ?? '')}), 'C'),
+      setweight(to_tsvector(${language}::regconfig, ${annotateSizes(doc.saleCodes ?? '')}), 'C')
     )
     ON CONFLICT ("source", "entity_id") DO UPDATE SET
       "title" = EXCLUDED."title",
@@ -76,7 +81,9 @@ async function upsertDocument(doc: SearchDocument, language: string): Promise<vo
       "tier" = EXCLUDED."tier",
       "source_updated_at" = EXCLUDED."source_updated_at",
       "indexed_at" = NOW(),
-      "search_vector" = EXCLUDED."search_vector"
+      "search_vector" = EXCLUDED."search_vector",
+      "code_vector" = EXCLUDED."code_vector",
+      "sale_code_vector" = EXCLUDED."sale_code_vector"
   `
 }
 

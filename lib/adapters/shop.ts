@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/db/prisma'
 import { extractPuckText, makeExcerpt } from '../extract'
-import { resolveShopProductText, resolveShopProductTextChanges } from '../shop-product-text'
+import { resolveShopProductCodes, resolveShopProductTextChanges } from '../shop-product-text'
 import type { SearchDocument } from '../types'
 import type { SearchAdapter } from './types'
 
@@ -68,6 +68,9 @@ export const shopProductAdapter: SearchAdapter = {
   async fetchDocuments(ids, opts) {
     const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
       SELECT p."id", p."name", p."slug", p."sku", p."short_description", p."description",
+             -- Through the row's JSON rather than by name: a shop older than its
+             -- sale SKU column answers null here instead of failing the batch.
+             to_jsonb(p) ->> 'sale_sku' AS sale_sku,
              p."description_puck", p."updated_at",
              (SELECT m."url" FROM "shp_product_media" m
                 WHERE m."product_id" = p."id" AND m."type" IS DISTINCT FROM 'VIDEO_URL'
@@ -83,20 +86,19 @@ export const shopProductAdapter: SearchAdapter = {
       FROM "shp_products" p
       WHERE p."id" = ANY(${ids}) AND p."status" = 'ACTIVE' AND p."catalogue_hidden" = false
     `
-    // Words another module holds for these products - shop-variations answers
-    // with every variation's SKU, so a variation code finds the parent listing.
-    const contributed = await resolveShopProductText(rows.map((r) => r.id as string))
+    // Codes another module holds for these products - shop-variations answers
+    // with every variation's SKU and sale SKU, so a variation code finds the
+    // parent listing.
+    const contributed = await resolveShopProductCodes(rows.map((r) => r.id as string))
     const productsAtRoot = await shopProductsAtRoot()
     return rows.map((r): SearchDocument => {
       const description = (r.description_puck ? extractPuckText(r.description_puck) : null)
         || ((r.description as string | null) ?? '')
-      // Codes go in ahead of the description: a designed description can run to
-      // tens of thousands of characters and the body is truncated at 100k before
-      // it is turned into a tsvector, so anything short and precise sits early.
+      // Codes stay out of the body: they are indexed on their own (see
+      // `codes`/`saleCodes`), so the settings decide per search who finds a
+      // product by them, and a snippet never shows a shopper a sale code meant for the supplier.
       const body = [
         (r.short_description as string | null) ?? '',
-        (r.sku as string | null) ?? '',
-        contributed.get(r.id as string) ?? '',
         description,
         (r.alt_text as string | null) ?? '',
         (r.tag_names as string | null) ?? '',
@@ -113,6 +115,8 @@ export const shopProductAdapter: SearchAdapter = {
         extra: r.category_names ? { categories: r.category_names as string } : null,
         tier: 'public',
         sourceUpdatedAt: (r.updated_at as Date | null) ?? null,
+        codes: [(r.sku as string | null) ?? '', contributed.codes.get(r.id as string) ?? ''].filter(Boolean).join(' '),
+        saleCodes: [(r.sale_sku as string | null) ?? '', contributed.saleCodes.get(r.id as string) ?? ''].filter(Boolean).join(' '),
       }
     })
   },

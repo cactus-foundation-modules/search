@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { getSessionFromCookie } from '@/lib/auth/session'
 import { getMemberFromCookie } from '@/lib/members/session'
 import { searchDocuments, searchProductIds, parseSourcesParam, resolveSearchableSources, type SnippetLength } from '@/modules/search/lib/query'
+import { isShopStaff } from '@/modules/search/lib/staff'
 import { SOURCE_LABELS, type SearchHit, type SearchSourceKey } from '@/modules/search/lib/types'
 import { searchCss } from '../public/search-css'
 import { ResultRow, ProductCardLite, ArticleCardLite, groupHits, type HitDisplayOptions } from '../public/ResultCard'
@@ -121,6 +122,8 @@ export async function SiteSearchResultsBlockRsc(props: SiteSearchResultsBlockPro
     resolveSearchableSources(effectiveSources.length ? effectiveSources : undefined),
   ])
   const includeMembersTier = Boolean(adminUser || member)
+  // Staff may match on product codes shoppers cannot (see the search settings).
+  const shopStaff = await isShopStaff(adminUser)
   const activeTab = paramSources.length === 1 ? paramSources[0] : null
 
   // The filter panel over the product results, when a module offers one and the
@@ -133,7 +136,7 @@ export async function SiteSearchResultsBlockRsc(props: SiteSearchResultsBlockPro
     && Boolean(filtersProvider?.renderFilteredProductCards)
     && searchable.includes('shop-product')
   const gridProductIds = wantFilterGrid
-    ? await searchProductIds({ q, includeMembersTier, limit: PRODUCT_GRID_LIMIT })
+    ? await searchProductIds({ q, includeMembersTier, isShopStaff: shopStaff, limit: PRODUCT_GRID_LIMIT })
     : []
   let filterGridNode: ReactNode = null
   if (gridProductIds.length > 0 && filtersProvider?.renderFilteredProductCards) {
@@ -156,6 +159,7 @@ export async function SiteSearchResultsBlockRsc(props: SiteSearchResultsBlockPro
         q,
         sources: listSources,
         includeMembersTier,
+        isShopStaff: shopStaff,
         limit: perPage,
         offset: (page - 1) * perPage,
         sort,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSessionFromCookie } from '@/lib/auth/session'
 import { getMemberFromCookie } from '@/lib/members/session'
 import { searchDocuments, parseSourcesParam } from '@/modules/search/lib/query'
+import { isShopStaff } from '@/modules/search/lib/staff'
 
 // Lightweight typeahead: few results, no highlighting, never logged.
 export async function GET(request: NextRequest) {
@@ -18,6 +19,7 @@ export async function GET(request: NextRequest) {
     q,
     sources: sources.length ? sources : undefined,
     includeMembersTier: Boolean(adminUser || member),
+    isShopStaff: await isShopStaff(adminUser),
     limit: 8,
     offset: 0,
     highlight: false,

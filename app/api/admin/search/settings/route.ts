@@ -15,6 +15,12 @@ const updateSchema = z.object({
   queryLogging: z.boolean().optional(),
   logRetentionDays: z.number().int().min(1).max(3650).optional(),
   excerptLength: z.number().int().min(60).max(600).optional(),
+  productCodes: z.object({
+    skuPublic: z.boolean(),
+    saleSkuPublic: z.boolean(),
+    skuStaff: z.boolean(),
+    saleSkuStaff: z.boolean(),
+  }).partial().optional(),
 })
 
 export async function GET() {

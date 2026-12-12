@@ -5,7 +5,7 @@ import { TabStrip } from '@/components/admin/TabStrip'
 import { SettingsHeaderActions, SettingsHeaderStatus } from '@/components/admin/SettingsHeaderActions'
 import { useTabParam } from '@/modules/search/lib/admin-tab-url'
 import SearchDashboard from '@/modules/search/components/admin/SearchDashboard'
-import { ALLOWED_LANGUAGES, type SearchSettings, type SearchSourceKey } from '@/modules/search/lib/types'
+import { ALLOWED_LANGUAGES, type ProductCodeSearch, type SearchSettings, type SearchSourceKey } from '@/modules/search/lib/types'
 import { InfoTip } from '@/components/admin/InfoTip'
 
 type StatusSource = { key: SearchSourceKey; label: string; available: boolean; enabled: boolean; documentCount: number }
@@ -105,6 +105,7 @@ function SettingsForm() {
           queryLogging: settings.queryLogging,
           logRetentionDays: settings.logRetentionDays,
           excerptLength: settings.excerptLength,
+          productCodes: settings.productCodes,
         }),
       })
       if (!res.ok) throw new Error('Save failed')
@@ -116,6 +117,11 @@ function SettingsForm() {
       setSaving(false)
     }
   }
+
+  const codes = settings.productCodes
+  const setCodes = (patch: Partial<ProductCodeSearch>) =>
+    setSettings({ ...settings, productCodes: { ...codes, ...patch } })
+  const searchesProducts = sources.some((s) => s.key === 'shop-product')
 
   return (
     <div className="settings-cols">
@@ -165,6 +171,50 @@ function SettingsForm() {
           </div>
         ))}
       </div>
+
+      {searchesProducts && (
+        <div className="card">
+          <div className="card-title">
+            Finding products by code
+            <InfoTip>
+              Takes effect straight away, no rebuild needed. Staff means anyone signed in who can get into the shop&apos;s
+              admin; they can always find whatever shoppers can, so their boxes only add to the shoppers&apos; ones.
+            </InfoTip>
+          </div>
+          <div className="settings-group">
+            <span className="field-hint">Shoppers can find a product by its</span>
+            <label className="settings-check">
+              <input type="checkbox" checked={codes.skuPublic} onChange={(e) => setCodes({ skuPublic: e.target.checked })} />
+              SKU
+            </label>
+            <label className="settings-check">
+              <input type="checkbox" checked={codes.saleSkuPublic} onChange={(e) => setCodes({ saleSkuPublic: e.target.checked })} />
+              Sale SKU
+            </label>
+          </div>
+          <div className="settings-group">
+            <span className="field-hint">Staff can find a product by its</span>
+            <label className="settings-check">
+              <input
+                type="checkbox"
+                checked={codes.skuPublic || codes.skuStaff}
+                disabled={codes.skuPublic}
+                onChange={(e) => setCodes({ skuStaff: e.target.checked })}
+              />
+              SKU
+            </label>
+            <label className="settings-check">
+              <input
+                type="checkbox"
+                checked={codes.saleSkuPublic || codes.saleSkuStaff}
+                disabled={codes.saleSkuPublic}
+                onChange={(e) => setCodes({ saleSkuStaff: e.target.checked })}
+              />
+              Sale SKU
+            </label>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-title">Results and the search log</div>

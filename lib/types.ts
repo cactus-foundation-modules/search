@@ -43,6 +43,10 @@ export type SearchDocument = {
   extra: Record<string, unknown> | null
   tier: SearchTier
   sourceUpdatedAt: Date | null
+  // Product codes, indexed apart from the body so whether a search can see
+  // them is decided per search (see ProductCodeSearch). Space-separated.
+  codes?: string
+  saleCodes?: string
 }
 
 export type SearchSettings = {
@@ -53,8 +57,36 @@ export type SearchSettings = {
   queryLogging: boolean
   logRetentionDays: number
   excerptLength: number
+  productCodes: ProductCodeSearch
   lastIndexAt: Date | null
   updatedAt: Date
+}
+
+// Who may find a product by typing its code. Staff (a signed-in user with shop
+// access) can always do whatever shoppers can; their own switches only ever add.
+export type ProductCodeSearch = {
+  skuPublic: boolean
+  saleSkuPublic: boolean
+  skuStaff: boolean
+  saleSkuStaff: boolean
+}
+
+export const DEFAULT_PRODUCT_CODE_SEARCH: ProductCodeSearch = {
+  skuPublic: true,
+  saleSkuPublic: false,
+  skuStaff: true,
+  saleSkuStaff: false,
+}
+
+// The codes one search may match on, worked out from the settings and whether
+// the person searching is staff.
+export type CodeAccess = { sku: boolean; saleSku: boolean }
+
+export function codeAccessFor(settings: ProductCodeSearch, isStaff: boolean): CodeAccess {
+  return {
+    sku: settings.skuPublic || (isStaff && settings.skuStaff),
+    saleSku: settings.saleSkuPublic || (isStaff && settings.saleSkuStaff),
+  }
 }
 
 // One hit as returned by lib/query.ts. `snippet` carries « » markers around

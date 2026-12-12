@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { getSessionFromCookie } from '@/lib/auth/session'
 import { getMemberFromCookie } from '@/lib/members/session'
 import { searchDocuments, parseSourcesParam } from '@/modules/search/lib/query'
+import { isShopStaff } from '@/modules/search/lib/staff'
 import { logQuery } from '@/modules/search/lib/indexer'
 import { getSearchSettings } from '@/modules/search/lib/settings'
 
@@ -41,6 +42,7 @@ export async function GET(request: NextRequest) {
     q: params.q,
     sources: sources.length ? sources : undefined,
     includeMembersTier: Boolean(adminUser || member),
+    isShopStaff: await isShopStaff(adminUser),
     limit: params.limit,
     offset: params.offset,
     sort: params.sort,
